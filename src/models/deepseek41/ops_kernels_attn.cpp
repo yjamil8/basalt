@@ -267,6 +267,12 @@ bool KernelOps::ensure_staging(std::string& err) {
             err = "deepseek41: cannot allocate the pinned expert staging";
             return false;
         }
+        if (m_.early_fetch() > 0 &&
+            (!c.host((void**) &c.h_guess, (size_t) g_.n_layers * kGuessWords * 4, kMapped) ||
+             cudaHostGetDevicePointer((void**) &c.d_guess_host, c.h_guess, 0) != cudaSuccess)) {
+            err = "deepseek41: cannot allocate the pinned expert guesses";
+            return false;
+        }
         for (int k = 0; k < kLookupK; ++k) c.h_ids[k] = kIdPending;
         *c.h_join = 0;
         const size_t join_off = ((size_t) routed * g_.n_embd * 4 + 255) & ~(size_t) 255;
@@ -286,6 +292,8 @@ bool KernelOps::ensure_staging(std::string& err) {
     d_plan_host_ = sc_->d_plan_host;
     h_ids_ = sc_->h_ids;
     d_ids_host_ = sc_->d_ids_host;
+    h_guess_ = sc_->h_guess;
+    d_guess_host_ = sc_->d_guess_host;
     h_join_ = sc_->h_join;
     d_join_ = sc_->d_join;
     d_peer_join_ = sc_->d_peer_join;

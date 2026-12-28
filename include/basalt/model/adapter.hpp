@@ -122,6 +122,7 @@ struct LoadRequest {
     int drafter_device = -1;          ///< diagnostic: the CUDA device it runs on (-1: the main card)
     std::string profile_dir;          ///< the engine's data/profiles, where a model finds the files its name keys
     int draft_experts = 32;           ///< the drafter's routed experts each stage keeps (0: all)
+    int early_fetch = 0;              ///< experts a layer copied to the card one layer early (0: none)
     bool diag_tier_frozen = false;    ///< diagnostic: the VRAM tier keeps what it holds, no bus copy and no promotion
     std::vector<basalt::adapter::Named> adapters;   ///< --adapter, by name (none: nothing of them is allocated, launched or logged)
     bool kv_host_vmm = false;         ///< --kv-resident host|auto: back elastic KV cells with NVIDIA host NUMA VMM instead of VRAM

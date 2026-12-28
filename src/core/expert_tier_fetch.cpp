@@ -85,8 +85,8 @@ int32_t ExpertTier::oldest_slot(int layer, bool homes_too, uint64_t& best, uint6
 }
 
 int32_t ExpertTier::claim(int layer, int e, const uint8_t* src, cudaStream_t stream, bool homes_too, bool whole,
-                          bool later, uint64_t recent_span) {
-    const bool need_stage = !cuda_pinned(layer);
+                          bool later, uint64_t recent_span, cudaMemcpyKind kind) {
+    const bool need_stage = kind == cudaMemcpyHostToDevice && !cuda_pinned(layer);   // `src` in pageable RAM
     if (claims_ >= claim_cap_ || free_events_.empty() || (need_stage && free_stage_.empty())) {
         ++dropped_;
         return -1;
@@ -136,7 +136,7 @@ int32_t ExpertTier::claim(int layer, int e, const uint8_t* src, cudaStream_t str
         return slot;
     }
     if (home) pieces(home_to, dst, home_bytes, cudaMemcpyDeviceToHost);   // first: the stream keeps the order
-    pieces(dst, dma_src, bytes, cudaMemcpyHostToDevice);
+    pieces(dst, dma_src, bytes, kind);
     cudaEventRecord(events_[(size_t) ev], stream);
     pending_.push_back({layer, e, slot, ev, home ? o : -1, place, stage});
     return slot;
@@ -318,14 +318,17 @@ int ExpertTier::fetch_rows(int layer, Lookup& lk, const int* start) { return fet
 
 int ExpertTier::fetch_impl(int layer, Lookup& lk, const Use* use, const int* start, const std::vector<int>* warm) {
     fetch_active_.store(false, std::memory_order_relaxed);   // an early return leaves no stale fetch for finish_cpu to observe
-    fetch_scratch_used_ = false;
-    if (s_.diag_tier_frozen) return 0;
+    bool early_busy = false;
+    const int early = take_early(lk, early_busy);   // the experts whose copies began a layer ago leave the CPU's and the bus's share
+    fetch_scratch_used_ = early_taken_ > 0;
+    fetch_issued_ = false;
+    if (s_.diag_tier_frozen) return early;
     if (direct_vram_ssd_) return fetch_direct_ssd(layer, lk, use, start);
     const bool spilling = reads_.is_open();
     const bool use_scratch = fetch_scratch_ != nullptr && fetch_scratch_banks_ > 0 && fetch_scratch_bank_bytes_ > 0;
     // with the RAM tier caching the file the bus stays with the reads and the promotions unless fetch_spill_hits
     // can stage ready RAM hits into non-evicting fetch scratch without evicting warm VRAM slots
-    if (spilling && (!s_.fetch_spill_hits || !use_scratch)) return 0;
+    if (spilling && (!s_.fetch_spill_hits || !use_scratch)) return early;
     int np = 0, nf = 0;
     // Without scratch a fetch needs a permanent slot. The read-ahead path chooses those fetches by use,
     // including first misses. With scratch even a miss that cannot take a slot can cross the bus.
@@ -349,7 +352,7 @@ int ExpertTier::fetch_impl(int layer, Lookup& lk, const Use* use, const int* sta
     const bool protect_lru = s_.admit_uses > 0 || win_tok >= 4;
     // Single-miss PCIe fetches in short windows (m == 1, T <= 3) stream through non-evicting fetch_scratch
     // on cold first misses so they offload the CPU without evicting warm VRAM slots; repeat misses still admit.
-    const bool single_miss_scratch = use_scratch && np == 1 && nf == 0 && win_tok < 4;
+    const bool single_miss_scratch = use_scratch && np + early_taken_ == 1 && nf == 0 && win_tok < 4;
     const float share = bus_share_[regime].load(std::memory_order_relaxed);
     bool observe = true;
     int left;
@@ -423,21 +426,25 @@ int ExpertTier::fetch_impl(int layer, Lookup& lk, const Use* use, const int* sta
             return lk.again[a] && !lk.again[b];
         });
     }
+    // Whether a fetched expert also takes a permanent slot: one rule for the bus fetches and the early copies.
+    const auto admits = [&](int i) {
+        return !use_scratch || (!(spilling || defer_home_promo) &&
+                                (single_miss_scratch ? (lk.again[i] && earns_slot(i)) : (!protect_lru || earns_slot(i))));
+    };
+    // With one card and read-ahead these copies are also the way new experts enter the cache.
+    // Give a burst of hits in the last eight windows a short lead over stale counts.
+    const uint64_t recent_span = warm && !pc ? core::policy::recent_look_span(n_layers_) : 0;
     int started = 0;
     int far_started = 0;
     const int bank = fetch_scratch_bank_;
     uint64_t scratch_off = 0;
+    const uint64_t bank_room = early_.room(fetch_scratch_bank_bytes_);   // the early copies hold the bank's end
     bool waited_scratch = false;
     for (int idx = 0; idx < n_ord && left > 0; ++idx) {
         const int i = order[idx];
         --left;
         const uint64_t e_bytes = blob_bytes_at(layer, lk.experts[i]);
-        const bool admit = !use_scratch
-                               ? true
-                               : ((spilling || defer_home_promo)
-                                      ? false
-                                      : (single_miss_scratch ? (lk.again[i] && earns_slot(i))
-                                                             : (!protect_lru || earns_slot(i))));
+        const bool admit = admits(i);
         if (far > 0 && pc->scratch_fits(e_bytes)) {
             // A read-ahead miss can use peer scratch on its first visit. Only pay for a second transfer
             // to the main card after the expert has earned a slot.
@@ -452,9 +459,6 @@ int ExpertTier::fetch_impl(int layer, Lookup& lk, const Use* use, const int* sta
         } else {
             int32_t slot = -1;
             if (admit) {
-                // With one card and read-ahead these copies are also the way new experts enter the cache.
-                // Give a burst of hits in the last eight windows a short lead over stale counts.
-                const uint64_t recent_span = warm && !pc ? core::policy::recent_look_span(n_layers_) : 0;
                 slot = claim(layer, lk.experts[i], lk.host[i], fetch_stream_, false, /*whole=*/true, /*later=*/false, recent_span);
             }
             if (slot >= 0) {
@@ -463,7 +467,7 @@ int ExpertTier::fetch_impl(int layer, Lookup& lk, const Use* use, const int* sta
                 ++started;
             } else if (use_scratch) {
                 const uint64_t aligned = (e_bytes + 255ull) & ~uint64_t(255u);
-                if (scratch_off + aligned > fetch_scratch_bank_bytes_) continue;
+                if (scratch_off + aligned > bank_room) continue;
                 if (!waited_scratch && fetch_scratch_released_[bank]) {
                     cudaStreamWaitEvent(fetch_stream_, fetch_done_ev_[bank], 0);
                     fetch_scratch_released_[bank] = false;
@@ -486,23 +490,29 @@ int ExpertTier::fetch_impl(int layer, Lookup& lk, const Use* use, const int* sta
         --cpu_;
         ++fetched_;
     }
-    fetch_scratch_used_ = scratch_off > 0;
+    fetch_scratch_used_ = scratch_off > 0 || early_taken_ > 0;
+    fetch_issued_ = started > 0;
     if (started) {
         cudaEventRecord(fetch_ev_, fetch_stream_);
         (void) cudaStreamQuery(fetch_stream_);   // submit the copies now: the driver can hold queued work until a query
         cudaStreamWaitEvent(copy_stream_, fetch_ev_, 0);   // keep background promotions behind this layer's critical-path fetch
     }
-    if (observe && (!spilling || nf == 0) && (started > 0 || far_started > 0)) {
+    for (int a = 0; a < early_taken_; ++a)
+        if (admits(early_entry_[a])) admit_early(layer, lk, early_entry_[a], recent_span);
+    if (observe && (!spilling || nf == 0) && learns_bus_share(started > 0 || far_started > 0, early_busy)) {
         fetch_main_ = started > 0;
         fetch_peer_ = far_started > 0 ? pc : nullptr;
         fetch_active_.store(true, std::memory_order_release);   // finish_cpu weighs the fetch event(s) against the CPU share
     }
-    return started;
+    return started + early;
 }
 
 bool ExpertTier::await_fetch(cudaStream_t main, std::string& err) {
     if (direct_vram_ssd_) return await_direct_ssd(main, err);
-    const cudaError_t ce = cudaStreamWaitEvent(main, fetch_ev_, 0);
+    cudaError_t ce = cudaSuccess;
+    for (int i = 0; i < early_waits_ && ce == cudaSuccess; ++i) ce = cudaStreamWaitEvent(main, early_wait_[i], 0);
+    // with early copies alone the layer started no fetch of its own
+    if (ce == cudaSuccess && (early_waits_ == 0 || fetch_issued_)) ce = cudaStreamWaitEvent(main, fetch_ev_, 0);
     if (ce == cudaSuccess) return true;
     err = std::string("waiting for expert fetch: ") + cudaGetErrorString(ce);
     return false;

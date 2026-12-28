@@ -317,6 +317,8 @@ private:
     void prepare_row0(int32_t token, int64_t pos);
     bool take_row0(int32_t token, int64_t pos);
     void drop_row0();
+    /// Whether layer il's head also guesses the experts of the layer after it (--early-fetch).
+    bool guesses_next(int il) const { return guess_ev_ != nullptr && il + 1 < g_.n_layers; }
     bool enqueue_head(int il, int64_t pos, int32_t token, void* st, bool with_prev_tail, int T = 1);
     bool enqueue_tail(int il, int64_t pos, void* st, int T = 1);
 
@@ -386,6 +388,8 @@ private:
               *sh_out = nullptr, *ffn_sum = nullptr, *coef_a = nullptr, *coef_f[2] = {nullptr, nullptr},
               *hc_ws = nullptr, *rlogits = nullptr, *rw = nullptr;
         int32_t* ids = nullptr;
+        float *glogits = nullptr, *gw = nullptr;   // the next layer's router over a layer's rows (--early-fetch), a session window's
+        int32_t* gids = nullptr;
         void* q8 = nullptr;
         std::vector<float*> erow_d, ekv;
         std::vector<void*> eq8;
@@ -443,6 +447,7 @@ private:
     cudaEvent_t mix_ev_[4] = {};      // its fork and join points: attention sublayer, FFN sublayer
     cudaStream_t row_st_ = nullptr;   // the routed experts' rows, a branch beside the router
     cudaEvent_t row_ev_[2] = {};      // its fork and join
+    cudaEvent_t guess_ev_ = nullptr;  // the guess of the next layer's experts, behind the rows on that branch, is staged
     LayerOps* ops_ = nullptr;         // the layer state of the card that is current
     std::unique_ptr<LayerOps> op_[2]; // one per card, bound to its device and tier
     int nc_ = 1;                      // the cards the run divides its layers over
@@ -496,6 +501,8 @@ private:
     int64_t row0_pos_ = 0;
     int32_t row0_prev_[8] = {};
     int32_t* ids_ = nullptr;
+    float *glogits_ = nullptr, *gw_ = nullptr;   // the guess's router workspace and ids (--early-fetch)
+    int32_t* gids_ = nullptr;
     int32_t *am_dev_ = nullptr, *h_next_ = nullptr;
     void *am_ws_ = nullptr, *head_q8_ = nullptr;
     VheadLazyState head_vstate_{};

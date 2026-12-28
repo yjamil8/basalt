@@ -129,6 +129,8 @@ struct ExpertTierSpec {
     /// misses that satisfy admit_uses/admit_margin claim a permanent slot, while cold misses stage into scratch
     /// without evicting hot resident experts. Callers must call release_fetch(main) after consuming fetched experts.
     int fetch_scratch = 0;
+    /// Experts a layer to copy one layer early (ExpertTier::fetch_early), at most EarlyFetch::kMax; 0: none.
+    int early_fetch = 0;
     /// While the RAM tier caches the file, stage ready pinned RAM hits through non-evicting fetch_scratch under the
     /// adaptive PCIe/CPU split.
     bool fetch_spill_hits = false;

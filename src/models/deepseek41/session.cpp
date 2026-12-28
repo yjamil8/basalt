@@ -65,6 +65,7 @@ void Session::free_card(int c) {
     for (cudaEvent_t e : row_ev_)
         if (e) cudaEventDestroy(e);
     if (row_st_) cudaStreamDestroy(row_st_);
+    if (guess_ev_) cudaEventDestroy(guess_ev_);
     if (stream_) cudaStreamDestroy(stream_);
 }
 
@@ -194,6 +195,8 @@ bool Session::init_card(int card, std::string& err) {
                   w->buf(w->ffn_sum, n * B) && w->buf(w->coef_a, kHcCoef * B) && w->buf(w->coef_f[0], kHcCoef * B) &&
                   w->buf(w->coef_f[1], kHcCoef * B) && w->buf(w->hc_ws, hc_mixes_workspace_floats(B)) &&
                   w->buf(w->rlogits, (size_t) g_.n_expert * B) && w->buf(w->rw, (size_t) 8 * B) && w->buf(w->ids, (size_t) 8 * B);
+        if (m_.early_fetch() > 0)
+            ok = ok && w->buf(w->glogits, (size_t) g_.n_expert * W) && w->buf(w->gw, (size_t) 8 * W) && w->buf(w->gids, (size_t) 8 * W);
         if (card == head_) {   // the head and its draws stand on the card that runs the last layer
             ok = ok && w->buf(w->blogits, (size_t) g_.n_vocab * B) &&
                  w->buf(w->lp_buf, kernels::row_logprobs_scratch_floats(W, (int) g_.n_vocab) + (size_t) W * (kernels::kLogprobStride + 1)) &&
@@ -235,6 +238,9 @@ bool Session::init_card(int card, std::string& err) {
     rlogits_ = wr.rlogits;
     rw_ = wr.rw;
     ids_ = wr.ids;
+    glogits_ = wr.glogits;
+    gw_ = wr.gw;
+    gids_ = wr.gids;
     q8_ = wr.q8;
     bool ok = true;
     if (card == head_) {
@@ -256,7 +262,8 @@ bool Session::init_card(int card, std::string& err) {
          cudaEventCreateWithFlags(&eng_go_, cudaEventDisableTiming) == cudaSuccess &&
          cudaStreamCreateWithFlags(&row_st_, cudaStreamNonBlocking) == cudaSuccess &&
          cudaEventCreateWithFlags(&row_ev_[0], cudaEventDisableTiming) == cudaSuccess &&
-         cudaEventCreateWithFlags(&row_ev_[1], cudaEventDisableTiming) == cudaSuccess;
+         cudaEventCreateWithFlags(&row_ev_[1], cudaEventDisableTiming) == cudaSuccess &&
+         (!gids_ || cudaEventCreateWithFlags(&guess_ev_, cudaEventDisableTiming) == cudaSuccess);
     if (!ok) {
         err = "out of device memory for the session";
         return false;

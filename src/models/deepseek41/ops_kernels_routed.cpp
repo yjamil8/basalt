@@ -1,6 +1,8 @@
 // src/models/deepseek41/ops_kernels_routed.cpp - KernelOps routed and shared experts: window lookup, id waits and the shared-expert graphs.
 #include "models/deepseek41/ops_kernels_internal.hpp"
 
+#include <utility>
+
 namespace basalt::models::deepseek41 {
 
 // The routed experts of a window. The tier is asked once per distinct expert of the window; each card runs what it holds
@@ -252,17 +254,15 @@ bool KernelOps::routed_shared_window(int il, int T, const float* w, float* out, 
         }
         return true;
     };
+    const bool scratch_read = n_fetched || tier_->early_taken();   // an early copy that landed is a hit read from the scratch
     if (per_expert) {
-        if (!dispatch_v8(false, ex_plan_)) {
-            if (n_fetched) tier_->release_fetch(st);
-            return false;
-        }
-        if (n_fetched) {
+        bool ok = dispatch_v8(false, ex_plan_);
+        if (ok && n_fetched) {
             if (!tier_->await_fetch(st, err)) return false;
-            const bool ok = dispatch_v8(true, ex_plan2_);
-            tier_->release_fetch(st);
-            if (!ok) return false;
+            ok = dispatch_v8(true, ex_plan2_);
         }
+        if (scratch_read) tier_->release_fetch(st);
+        if (!ok) return false;
     } else {
         const auto make_plan = [&](WindowPlan& pl, bool fetched, int& entries) {
             int ng = 0, ne = 0;
@@ -290,9 +290,10 @@ bool KernelOps::routed_shared_window(int il, int T, const float* w, float* out, 
             const int ng = make_plan(plan, true, entries);
             if (!tier_->await_fetch(st, err)) return false;
             gpu_share_L(L, plan, ex_plan2_, ng, entries);
-            tier_->release_fetch(st);
         }
+        if (scratch_read) tier_->release_fetch(st);
     }
+    fetch_next(il);
     // the second card's fetched experts run once their copies land, long after these launches
     if (peer && !peer->run_fetched(err)) return false;
     // the sum goes out now, behind the word the host writes once the CPU's and the second card's rows landed: its
@@ -364,6 +365,28 @@ void KernelOps::await_ids(cudaStream_t st, int n_ids) {
         }
     }
     core::window_sync::host_sync(st);
+}
+
+// The layer's own copies, CPU share and launches are under way: the bus takes the guessed experts of the next layer
+// behind them. Its head staged the guess beside the ids read above, so it is here or a moment away.
+void KernelOps::fetch_next(int il) {
+    const int T = std::exchange(guess_T_, 0);
+    if (T == 0 || guess_il_ != il) return;
+    const int n = T * g_.n_used;
+    const volatile int32_t* ids = h_guess_ + (size_t) il * kGuessWords;
+    constexpr int kSpins = 512;
+    for (int s = 0;; ++s) {
+        bool all = true;
+        for (int k = 0; k < n; ++k) all = all && ids[k] != kIdPending;
+        if (all) break;
+        if (s == kSpins) {
+            tier_->early_late();
+            return;
+        }
+        platform::cpu_relax();
+    }
+    std::atomic_thread_fence(std::memory_order_acquire);
+    tier_->fetch_early(il + 1 - tier_lo_, h_guess_ + (size_t) il * kGuessWords, T, g_.n_used);
 }
 
 // With `shared_out` set, the head has queued the shared expert, and the weighted sum adds its result.
@@ -550,8 +573,8 @@ bool KernelOps::routed_run(int il, const float* w, float* out, float* shared_out
         if (n_fetched) {
             if (!tier_->await_fetch(st, err)) return false;
             dispatch_v8(true, ex_plan2_);
-            tier_->release_fetch(st);
         }
+        if (n_fetched || tier_->early_taken()) tier_->release_fetch(st);
     } else {
         const auto make_plan = [&](ExpertPlan& pl, bool fetched) {
             int m = 0;
@@ -610,9 +633,10 @@ bool KernelOps::routed_run(int il, const float* w, float* out, float* shared_out
             ExpertPlan* dp = (ExpertPlan*) ex_plan2_;
             kernels::native_expert_grouped_clamped(L, g_.clamp_exp[(size_t) il], dp->ptr, dp->start, dp->ng, dp->dst,
                                                    dp->tok, n_fetched, n_fetched, act_buf, ex_scr_, ex_rows_, stream);
-            tier_->release_fetch(st);
         }
+        if (n_fetched || tier_->early_taken()) tier_->release_fetch(st);
     }
+    fetch_next(il);
     // the second card's fetched experts run once their copies land, long after these launches
     if (peer && !peer->run_fetched(err)) return false;
     // the sum goes out now, behind the word the host writes once the CPU's and the second card's rows landed: its

@@ -427,6 +427,7 @@ bool ExpertTier::attach(std::string& err) {
     if (!plan_ext(err) || !open_route(err)) return false;   // after the RAM tier is pinned: its registration takes VRAM too
     open_fetch_scratch();
     open_promo_stage();
+    say_early();
     for (size_t c = 0; c < shares_.size(); ++c) tune_share(c);
     return true;
 }

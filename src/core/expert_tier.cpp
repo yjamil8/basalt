@@ -64,6 +64,8 @@ ExpertTier::~ExpertTier() {
     for (cudaEvent_t e : events_) cudaEventDestroy(e);
     for (cudaEvent_t e : out_events_) cudaEventDestroy(e);
     if (fetch_ev_) cudaEventDestroy(fetch_ev_);
+    for (cudaEvent_t e : early_ev_)
+        if (e) cudaEventDestroy(e);
     close_fetch_scratch();
     close_direct_staging();
     close_promo_stage();
@@ -598,6 +600,7 @@ bool ExpertTier::finish_open(OpenProbe& p, core::policy::Homes homes, int ram_sl
         out_events_.push_back(o);
         free_events_.push_back((int) i);
     }
+    if (!open_early(err)) return false;
 
     // the CPU side: the file view, the per-layer formats, the pool
     if (homes_.file > 0) {

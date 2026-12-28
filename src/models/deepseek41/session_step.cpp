@@ -204,6 +204,17 @@ bool Session::enqueue_head(int il, int64_t pos, int32_t token, void* st, bool wi
                                : ops_->shared_expert_window(il, T, normed_, sh_out_, st, err_);
         if (!ok) return false;
     }
+    if (guesses_next(il)) {
+        // the next layer's router over the rows this layer's saw, on the rows' branch: the host starts copying what it
+        // picks while this layer's experts run. A guess alone: the next layer routes for itself
+        const kernels::PdlScope pdl_off(false);   // it follows a copy and a wait on another stream
+        RouterArgs ga = ra;
+        if (lossy_) ga.held = lossy_->held_tabs(il + 1 - m_.tier_lo(card_));
+        route_tokens(m_, il + 1, normed_, wf(il + 1, "exp_probs_b.bias"), T, ga, glogits_, gids_, gw_, row_st_);
+        ops_->stage_guess(il, T, gids_, row_st_);
+        DS_CUDA(cudaEventRecord(guess_ev_, row_st_));
+        DS_CUDA(cudaStreamWaitEvent(stream_, guess_ev_, 0));   // the next head writes the rows it read
+    }
     DS_CUDA(cudaStreamWaitEvent(stream_, mix_ev_[3], 0));
     return true;
 }
@@ -261,6 +272,7 @@ bool Session::step(const int32_t* tokens, int T, int64_t pos, bool want_out, int
         for (int c = 0; c < nc_; ++c) {
             ToCard there(*this, c);
             if (op_[(size_t) c]) op_[(size_t) c]->end_window();
+            if (op_[(size_t) c]) op_[(size_t) c]->arm_guess(-1, 0);
             (void) cudaStreamSynchronize(stream_);
             (void) cudaStreamSynchronize(mix_st_);
             (void) cudaStreamSynchronize(eng_st_);
@@ -407,6 +419,7 @@ bool Session::step_impl(const int32_t* tokens, int T, int64_t pos, bool want_out
             dump("engram_out", il, pos, x_, 4 * n * sizeof(float));
         }
 
+        if (guesses_next(il)) ops_->arm_guess(il, T);
         // later Engram layers' reads launch behind the first Engram layer's head so they never contend with it on the SSD queue
         if (!graphs) {
             if (!enqueue_head(il, pos, token, st, false)) return false;

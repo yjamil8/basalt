@@ -150,6 +150,7 @@ including text and any interleaved work. Reusing cached embeddings skips the enc
 |---|---|---|---|
 | `--ple-delay-us U` | engine | 0 | Fault injection: each n-gram row read completes no earlier than U microseconds. Settings of the table's reads (`ple-io`, `ple-row-cache`, `ple-inflight`) are in [configuration](index.md#expert-cache-and-memory). |
 | `--diag-tier-ram N`, `--diag-tier-vram N` | CLI, serve | off | Hold N experts per layer in the RAM tier, and at most N per layer in the VRAM tier, whatever fits. For reproducing and bisecting placements. Read by the models that read `--diag-tier-frozen`. |
+| `--early-fetch N` | CLI, serve | off | Copy up to N experts (1 to 4) of the next layer to the card one layer early, picked by that layer's router over the current layer's rows. Only experts that no card holds are copied. The next layer still routes for itself, and a wrong guess is discarded. A guessed expert that the next layer routes runs on the card instead of the CPU or after its own copy, so output can differ in rounding from a run without the flag and between two such runs. It needs one card, every expert pinned in RAM and a fetch scratch of 2 banks. Only a session's own decode windows guess, those that read a short prompt included: batch windows and chunked prompt reads do not. The tier's final report counts the copies. |
 
 ### CPU expert pool measurements
 

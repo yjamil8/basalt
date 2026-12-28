@@ -7,6 +7,7 @@
 
 #include "basalt/artifact/gguf_reader.hpp"
 #include "basalt/core/diag.hpp"
+#include "basalt/core/early_fetch.hpp"
 #include "basalt/core/model_file.hpp"
 #include "basalt/log.hpp"
 #include "basalt/model/flag_table.hpp"
@@ -85,12 +86,10 @@ public:
 
 
     bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model::FlagArgs&, program::CommonOptions& o, int&) const override {
-        if (row.id == model::Flag::ple_row_cache) {
-            o.engram_cache_rows = value.number;
-            return true;
-        }
-        if (row.id != model::Flag::draft_experts) return false;
-        o.draft_experts = (int) value.number;
+        if (row.id == model::Flag::ple_row_cache) o.engram_cache_rows = value.number;
+        else if (row.id == model::Flag::draft_experts) o.draft_experts = (int) value.number;
+        else if (row.id == model::Flag::early_fetch) o.early_fetch = (int) value.number;
+        else return false;
         return true;
     }
 
@@ -112,6 +111,10 @@ public:
         }
         if (o.draft_experts < 0 || o.draft_experts > 128 || o.draft_experts % 32 != 0) {
             basalt::log::error("basalt deepseek41", "--draft-experts %d: 32, 64, 96 or 128, or 0 for all", o.draft_experts);
+            return 2;
+        }
+        if (o.early_fetch < 0 || o.early_fetch > core::EarlyFetch::kMax) {
+            basalt::log::error("basalt deepseek41", "--early-fetch %d: 1 to %d experts a layer, or 0 for none", o.early_fetch, core::EarlyFetch::kMax);
             return 2;
         }
         core::ModelFile file;

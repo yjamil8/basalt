@@ -537,6 +537,7 @@ bool ExpertTier::replan(int64_t mib, std::string& err) {
     grow_start();
     if (!grow_finish()) { err = s_.name + ": failed to grow the VRAM expert tier"; return false; }
     open_fetch_scratch(/*after_reclaim=*/token_ > 0); open_promo_stage();
+    say_early();
     return true;
 }
 int64_t ExpertTier::ext_n(int layer) const {

@@ -18,7 +18,8 @@ namespace basalt::core {
 // prompt loads prefill/cuBLAS modules keeps free_floor_ + 192 MiB untouched; after reclaim() keeps + 64 MiB.
 void ExpertTier::open_fetch_scratch(bool after_reclaim) {
     if (s_.fetch_scratch <= 0 || fetch_scratch_max_blob_ == 0 || fetch_scratch_ != nullptr ||
-        direct_vram_ssd_ || s_.diag_tier_frozen || cover_ <= 0 || (reads_.is_open() && !s_.fetch_spill_hits))
+        direct_vram_ssd_ || (s_.diag_tier_frozen && s_.early_fetch <= 0) || cover_ <= 0 ||   // frozen: early copies alone use it
+        (reads_.is_open() && !s_.fetch_spill_hits))
         return;
     uint64_t free_b = 0, total_b = 0;
     std::string why;
@@ -73,7 +74,9 @@ void ExpertTier::open_fetch_scratch(bool after_reclaim) {
 }
 
 void ExpertTier::close_fetch_scratch() {
-    if (fetch_stream_) cudaStreamSynchronize(fetch_stream_);
+    if (fetch_stream_) cudaStreamSynchronize(fetch_stream_);   // an early copy still under way writes the scratch
+    early_.abandon();
+    early_waits_ = early_taken_ = 0;
     for (int i = 0; i < 2; ++i) {
         if (fetch_done_ev_[i]) {
             if (fetch_scratch_released_[i]) cudaEventSynchronize(fetch_done_ev_[i]);

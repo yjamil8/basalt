@@ -513,6 +513,11 @@ bool ExpertTier::reclaim_to(int64_t boundary, std::string& err) {
 // room and the reserve when what the prompt left (caches that grew) takes some of theirs; a later reclaim opens the
 // planned size again once it fits.
 bool ExpertTier::reclaim(std::string& err, bool restore_lent, bool* no_room, bool defer_peer) {
+    // --early-fetch turns on and off with the fetch scratch, which a way out of here may have closed or reopened.
+    struct SayEarly {
+        ExpertTier* tier;
+        ~SayEarly() { tier->say_early(); }
+    } const say{this};
     if (no_room) *no_room = false;
     if (tier_failed_) { err = s_.name + ": the VRAM expert tier could not be restored safely"; return false; }
     if (!defer_peer && has_deferred_restore() && !finish_deferred_restore(/*cancel_queued=*/false)) {

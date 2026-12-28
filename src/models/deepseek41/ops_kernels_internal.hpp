@@ -56,6 +56,8 @@ static_assert(kLookupK <= kWindowRowPtrs, "a window's entries fit its row pointe
 static_assert(kAttnMaxRows == kMaxRows, "the projections take a batch window's rows");
 /// A mapped id not written yet (-1 is an entry --route-tail-skip dropped).
 constexpr int32_t kIdPending = INT32_MIN;
+/// The guessed ids of a layer's next one: a session window's rows, at most 8 routed experts each.
+constexpr int kGuessWords = kMaxT * 8;
 
 // Joins a started CPU share on every way out of a layer's experts.
 struct CpuJoin {
@@ -122,6 +124,7 @@ struct CardScratch {
     float* ex_rows = nullptr;
     ExpertPlan* h_plan = nullptr;
     int32_t *h_ids = nullptr, *d_ids_host = nullptr;
+    int32_t *h_guess = nullptr, *d_guess_host = nullptr;   // [layer][kGuessWords] its next layer's guessed ids (mapped), with --early-fetch
     uint32_t *h_join = nullptr, *d_join = nullptr;   // the word a layer's weighted sum waits for (mapped)
     uint32_t* d_peer_join = nullptr;                 // on-card completion word signaled via P2P (tail of ex_rows)
     uint32_t join_seq = 0;                           // the value h_join was last armed with
@@ -281,6 +284,15 @@ public:
     void stage_ids(int T, const int32_t* ids, void* stream) override {
         copy_words(ids, d_ids_host_, T * g_.n_used, stream);   // after the rows: the host goes on once all of them landed
     }
+    void arm_guess(int il, int T) override {
+        guess_il_ = il;
+        guess_T_ = T;
+        // the last window's writes to them have landed: a window ends with the stream synced, a failed one too
+        if (T > 0) std::fill_n(h_guess_ + (size_t) il * kGuessWords, T * g_.n_used, kIdPending);
+    }
+    void stage_guess(int il, int T, const int32_t* ids, void* stream) override {
+        copy_words(ids, d_guess_host_ + (size_t) il * kGuessWords, T * g_.n_used, stream);
+    }
     bool routed_experts(int il, const float* x, const int32_t* ids, const float* w, float* out, void* stream,
                         std::string& err) override;
     bool routed_experts_staged(int il, const float* x, const int32_t*, const float* w, float* out, void* stream,
@@ -294,6 +306,7 @@ public:
         overlap_fn_ = fn;
         overlap_ctx_ = ctx;
     }
+    void fetch_next(int il);
     void await_ids(cudaStream_t st, int n_ids);
     bool routed_run(int il, const float* w, float* out, float* shared_out, void* stream,
                     std::string& err, const float* x = nullptr);
@@ -356,6 +369,8 @@ private:
     ExpertPlan* h_plan_ = nullptr;
     float *h_x_ = nullptr, *h_rows_ = nullptr, *d_rows_ = nullptr, *d_x_host_ = nullptr;
     int32_t *h_ids_ = nullptr, *h_pos_ = nullptr, *d_ids_host_ = nullptr;
+    int32_t *h_guess_ = nullptr, *d_guess_host_ = nullptr;
+    int guess_il_ = -1, guess_T_ = 0;              // the layer whose head stages a guess the experts' call has not read yet
     uint32_t *h_join_ = nullptr, *d_join_ = nullptr, *d_peer_join_ = nullptr;   // weighted-sum join words (mapped host / local VRAM)
     int64_t staged_pos_ = -1;
     std::shared_ptr<core::ExpertTier> tier_;

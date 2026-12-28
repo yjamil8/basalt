@@ -6,6 +6,7 @@
 #pragma once
 #include <algorithm>
 
+#include "basalt/core/early_fetch.hpp"
 #include "basalt/core/expert_cache.hpp"
 #include "basalt/core/expert_map.hpp"
 #include "basalt/core/expert_tier_spec.hpp"
@@ -245,6 +246,18 @@ public:
     bool await_fetch(cudaStream_t main, std::string& err);
     /// Mark when the next layer can reuse fetch scratch on main. No effect if the fetch used none.
     void release_fetch(cudaStream_t main);
+    /// `ids` [rows][k]: the experts `layer`, the next one to be looked up, will probably route to, each row's best first.
+    /// Starts the bus copies of the first ExpertTierSpec::early_fetch of them that no card holds, into the end of the
+    /// scratch bank `layer`'s own fetches fill from the start. Call it after the running layer's release_fetch, so its
+    /// copies go first. The next lookup's fetch hands the routed ones to the card (a landed one as a held expert, one
+    /// on its way as `fetched`) and discards the rest: a guess never changes which experts run, only where. Returns
+    /// how many copies started.
+    int fetch_early(int layer, const int32_t* ids, int rows, int k);
+    /// How many of the last fetch's experts compute from early copies: the caller then owes release_fetch.
+    int early_taken() const { return early_taken_; }
+    /// A layer's guesses reached the host too late for fetch_early.
+    void early_late() { early_.late(); }
+    const EarlyFetch::Counts& early_counts() const { return early_.counts(); }
     /// Queue admitted pinned misses for background promotion.
     void promote(int layer, const Lookup& lk);
 
@@ -543,7 +556,7 @@ private:
     uint64_t slot_total() const { return (uint64_t) (base_slots() + ext_slots()); }   ///< slot numbers in use
     /// Claim a slot or return -1. Replacing a home needs a RAM place. Copy whole or in pieces, queued if later.
     int32_t claim(int layer, int e, const uint8_t* src, cudaStream_t stream, bool homes_too = false, bool whole = false,
-                  bool later = false, uint64_t recent_span = 0);
+                  bool later = false, uint64_t recent_span = 0, cudaMemcpyKind kind = cudaMemcpyHostToDevice);
     bool vram_by_use() const { return s_.victim_half_life > 0; }
     /// Pick a fitting VRAM victim by recency or use, returning its stamp in best. Exact swaps must preserve size.
     /// A nonzero recent_span boosts recent hits. A stamp of tick_ protects the current lookup.
@@ -692,6 +705,15 @@ private:
     int fetch_scratch_bank_ = 0;            ///< active bank for current fetch() -> release_fetch()
     bool fetch_scratch_used_ = false;
     bool fetch_scratch_released_[2] = {false, false};
+    EarlyFetch early_;                      ///< the copies started a layer early, in the end of the active bank
+    cudaEvent_t early_ev_[EarlyFetch::kMax] = {};   ///< [copy] behind its bytes
+    bool early_ok_[EarlyFetch::kMax] = {};          ///< [copy] it was queued
+    cudaEvent_t early_wait_[EarlyFetch::kMax] = {}; ///< the current layer's early copies await_fetch waits for
+    int early_waits_ = 0;
+    int early_entry_[EarlyFetch::kMax] = {};        ///< the current layer's lookup entries served from early copies
+    int early_taken_ = 0;
+    bool fetch_issued_ = false;             ///< the last fetch recorded fetch_ev_
+    int early_said_ = -1;                   ///< what say_early last reported
     uint8_t* promo_stage_ = nullptr;        ///< pinned host staging ring for promotions from pageable RAM layers
     uint64_t promo_stage_stride_ = 0;       ///< bytes per staging slot (256-byte aligned max pageable layer blob)
     std::vector<int> free_stage_;           ///< available indices in promo_stage_
@@ -795,6 +817,13 @@ private:
     void open_promo_stage();
     void close_promo_stage();
     int fetch_impl(int layer, Lookup& lk, const Use* use, const int* start, const std::vector<int>* warm = nullptr);
+    // expert_tier_early.cpp
+    bool open_early(std::string& err);
+    void say_early();
+    bool early_ready(int layer) const;
+    bool on_its_way(int layer, int e) const;
+    int take_early(Lookup& lk, bool& busy);
+    void admit_early(int layer, const Lookup& lk, int entry, uint64_t recent_span);
 
     // Direct file reads bypass the RAM cache, staging in a shared ring for inline copies to permanent slots.
     struct DirectPending { int layer = 0, expert = 0; int32_t vram_slot = -1; int stage_slot = 0; uint64_t bytes = 0; };

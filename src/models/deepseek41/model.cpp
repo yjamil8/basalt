@@ -141,6 +141,8 @@ DsModel::~DsModel() {
 }
 
 bool DsModel::load(core::LoadPlan& plan, bool ple_ram, std::string& err) {
+    if (tiers_.early_fetch > 0 && early_fetch() == 0)
+        basalt::log::warn("basalt deepseek41", "--early-fetch %d is off: it needs one card", tiers_.early_fetch);
     // dense tensors to the device; the token embedding and the Engram table stay in the file
     uint64_t total = 0;
     const int dense_file = plan.file_fd(embd_fd_);
@@ -274,6 +276,7 @@ core::ExpertTierSpec DsModel::tier_spec(int card) const {
     s.diag_tier_ram = diag_tier_ram_;
     s.diag_tier_vram = diag_tier_vram_;
     s.diag_tier_frozen = tiers_.diag_tier_frozen;
+    s.early_fetch = early_fetch();
     s.route_tail_skip = tiers_.route.tail_skip;
     s.route_prior = tiers_.route.prior;
     s.vram_reserve_mib = tiers_.vram_reserve_mib;

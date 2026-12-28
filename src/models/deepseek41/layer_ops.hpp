@@ -154,6 +154,12 @@ public:
     /// Enqueues the copy of the router's expert ids [n_tokens][k] to pinned host memory: once they land, the host reads
     /// the rows too.
     virtual void stage_ids(int n_tokens, const int32_t* ids, void* stream) = 0;
+    /// --early-fetch: on the host, before `layer`'s head of `n_tokens` rows launches. The head then stages a guess of
+    /// the next layer's experts, and the layer's experts' call starts the copies of the guessed ones no card holds
+    /// (ExpertTier::fetch_early). No tokens: whatever was armed is dropped (a failed window).
+    virtual void arm_guess(int layer, int n_tokens) { (void) layer; (void) n_tokens; }
+    /// Enqueues the copy of the guessed ids [n_tokens][k] to pinned host memory, in `layer`'s head.
+    virtual void stage_guess(int layer, int n_tokens, const int32_t* ids, void* stream) { (void) layer; (void) n_tokens; (void) ids; (void) stream; }
     /// The shared expert over the rows of a window.
     virtual bool shared_expert_window(int layer, int n_tokens, const float* x, float* out, void* stream, std::string& err) = 0;
     /// routed_and_shared_staged for the rows of a window: each distinct expert runs once over the rows that routed to it.

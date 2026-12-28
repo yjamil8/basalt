@@ -169,6 +169,8 @@ public:
     int batch_rows() const { return deepseek41::window_rows(sessions()); }
     /// What the flags ask of the expert tiers.
     const model::LoadRequest& tiers() const { return tiers_; }
+    /// --early-fetch as this run can use it: 0 with more than one card.
+    int early_fetch() const { return cards() == 1 && gpus_.cards.size() <= 1 ? tiers_.early_fetch : 0; }
     void set_tiers(const model::LoadRequest& req) { tiers_ = req; }
     /// The CUDA device the dense tensors live on.
     int device() const { return device_; }
