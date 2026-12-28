@@ -1,7 +1,8 @@
-// src/models/mistral5/kv_ensure_test.cpp - host tests for Mistral 5 elastic KV growth recovery steps.
+// src/models/mistral5/kv_ensure_test.cpp - host tests for Mistral 5 KV tail lending and KV growth recovery steps.
 #include "models/mistral5/kv_ensure.hpp"
 
 #include <cstdio>
+#include <initializer_list>
 
 using namespace basalt::models::mistral5;
 
@@ -122,6 +123,30 @@ int main() {
     {
         KvEnsureState st;
         CHECK(kv_ensure_next_step(st, true, false, true, 0) == KvEnsureStep::Refuse);
+    }
+
+    // The KV tail: one card's automatic copies borrow it with one slot, and with several slots only when the KV
+    // array backs lazily. A peer start borrows it with one slot and lazy backing. The device is asked only when the
+    // answer depends on it.
+    {
+        int asked = 0;
+        const auto lazy = [&] { ++asked; return true; };
+        const auto eager = [&] { ++asked; return false; };
+        for (int slots : {1, 2, 3, 8}) {
+            CHECK(!lends_kv_tail(false, true, false, slots, lazy));
+            CHECK(!lends_kv_tail(false, false, true, slots, lazy));
+            CHECK(!lends_kv_tail(true, false, false, slots, lazy));
+        }
+        CHECK(lends_kv_tail(true, true, false, 1, eager));
+        for (int slots : {2, 3, 8}) CHECK(!lends_kv_tail(true, false, true, slots, lazy));
+        CHECK(asked == 0);
+        for (int slots : {2, 3, 8}) {
+            CHECK(lends_kv_tail(true, true, false, slots, lazy));
+            CHECK(!lends_kv_tail(true, true, false, slots, eager));
+        }
+        CHECK(lends_kv_tail(true, false, true, 1, lazy));
+        CHECK(!lends_kv_tail(true, false, true, 1, eager));
+        CHECK(asked == 8);
     }
 
     if (g_fail == 0) std::printf("mistral5_kv_ensure_test: all passed\n");

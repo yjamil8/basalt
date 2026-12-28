@@ -1,4 +1,4 @@
-// src/models/mistral5/kv_ensure.hpp - recovery step selection when elastic KV backing hits a VRAM floor.
+// src/models/mistral5/kv_ensure.hpp - which starts lend the KV tail, and recovery when KV backing hits a VRAM floor.
 #pragma once
 
 #include <cstdint>
@@ -56,6 +56,17 @@ inline KvEnsureStep kv_ensure_next_step(const KvEnsureState& st, bool frozen, bo
     }
     if (st.keep_prompt && prompt_room > 0) return KvEnsureStep::DropPromptRoom;
     return KvEnsureStep::Refuse;
+}
+
+/// Whether the start may place expert copies in the space of the KV cells past the default context, to be
+/// returned as they map. One card's automatic copies may with one slot, and with several slots when `lazy_ok`
+/// says the KV array can back lazily. Beside a second card only a one-slot start may, and only if `lazy_ok`
+/// says so. `lazy_ok` reads the device, so it is asked only when the answer depends on it.
+template <class LazyOk>
+bool lends_kv_tail(bool past_default, bool one_card_copies, bool peer_copies, int slots, LazyOk&& lazy_ok) {
+    if (!past_default) return false;
+    if (one_card_copies) return slots == 1 || lazy_ok();
+    return peer_copies && slots == 1 && lazy_ok();
 }
 
 }  // namespace basalt::models::mistral5
