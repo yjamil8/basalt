@@ -271,12 +271,20 @@ size_t checkpoint_root(const std::vector<Checkpoint>& checks) {
     return root;
 }
 
+/// The entry a chain that rotates holds beside its root (eviction_victim's `anchor`): its marked turn anchor
+/// (ConversationCheckpoint::anchor) once it has more entries than a slot keeps with one, so the root and two later turn
+/// ends still fit beside it, else its shortest. The mark takes that pin from the shortest entry, which then rotates like
+/// any other where it is not the root. The deepest mark counts where merged chains brought two.
 template <class Checkpoint>
 size_t checkpoint_anchor(const std::vector<Checkpoint>& checks) {
-    size_t anchor = checks.size();
-    for (size_t i = 0; i < checks.size(); ++i)
-        if (!is_stride(checks[i]) && (anchor == checks.size() || checks[i].ids.size() < checks[anchor].ids.size())) anchor = i;
-    return anchor;
+    size_t shortest = checks.size(), marked = checks.size(), held = 0;
+    for (size_t i = 0; i < checks.size(); ++i) {
+        if (is_stride(checks[i])) continue;
+        ++held;
+        if (shortest == checks.size() || checks[i].ids.size() < checks[shortest].ids.size()) shortest = i;
+        if (checks[i].anchor && (marked == checks.size() || checks[i].ids.size() > checks[marked].ids.size())) marked = i;
+    }
+    return marked < checks.size() && held > basalt::program::conv_cache::kSlotCheckpoints + 1 ? marked : shortest;
 }
 
 /// Moves `chain`'s strides to `to`, behind what it holds.

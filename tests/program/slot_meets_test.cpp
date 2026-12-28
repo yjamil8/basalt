@@ -388,6 +388,80 @@ void test_slot_meets_adapter() {
     CHECK(matches(" adapter=full") == M({0, 4, 0}));
 }
 
+// Tool results add turn ends past the user turn's end, the chain's anchor, which the next user turn resumes from once
+// its history drops their reasoning. A chain of four or more keeps it beside its root and latest turn ends.
+void test_tool_results_keep_turn_anchor() {
+    using Ck = ConvCheckpoint;
+    // A root at 256, then `user_turns` user turns, each marked as the anchor and followed by eight tool results that
+    // save `saves` turn ends each. The lengths the chain holds at the end.
+    const auto kept = [](int prompt_cache, int saves, int user_turns) {
+        basalt::program::CommonOptions opts{};
+        opts.prompt_cache = prompt_cache;
+        basalt::core::ModelFile model_file{};
+        std::string err_s{};
+        int64_t nv = 0;
+        std::optional<basalt::program::grammar::PackVocab> pv{};
+        TestRuntime rt(opts, model_file, err_s, nv, pv);
+        const auto add = [&](int n, Ck::Source source) {
+            Ck c = make_cp(source, std::vector<int32_t>((size_t) n, 1));
+            c.state_a.resize(100);
+            rt.keep_check(std::move(c));
+        };
+        add(256, Ck::kRoot);
+        for (int u = 0; u < user_turns; ++u) {
+            const int end = 1000 + 9000 * u;
+            add(end, Ck::kTurnEnd);
+            mark_turn_anchor(rt.checks, end);
+            for (int t = 1; t <= 8; ++t)
+                for (int s = saves - 1; s >= 0; --s) add(end + 500 * t - 100 * s, Ck::kTurnEnd);
+        }
+        std::vector<size_t> out;
+        for (const Ck& c : rt.checks) out.push_back(c.ids.size());
+        return out;
+    };
+    using L = std::vector<size_t>;
+    CHECK(kept(6, 1, 1) == L({256, 1000, 3500, 4000, 4500, 5000}));
+    CHECK(kept(4, 1, 1) == L({256, 1000, 4500, 5000}));
+    CHECK(kept(6, 2, 1) == L({256, 1000, 4400, 4500, 4900, 5000}));   // a read that saves two turn ends
+    CHECK(kept(6, 1, 2) == L({256, 10000, 12500, 13000, 13500, 14000}));   // the next user turn takes the mark over
+    CHECK(kept(3, 1, 1) == L({256, 4500, 5000}));   // no room for the anchor beside two turn ends
+}
+
+// The anchor takes the pin of the chain's shortest entry, which shows where the declared root is a longer one. Without a
+// mark the chain rotates as if the anchor did not count, so each case reads against its unmarked twin.
+void test_turn_anchor_takes_the_shortest_pin() {
+    using Ck = ConvCheckpoint;
+    // A turn end below the declared root, the root and two later turn ends, least recently used first, then `saves` more
+    // turn ends. The lengths the chain holds at the end.
+    const auto kept = [](int prompt_cache, bool marked, int saves) {
+        basalt::program::CommonOptions opts{};
+        opts.prompt_cache = prompt_cache;
+        basalt::core::ModelFile model_file{};
+        std::string err_s{};
+        int64_t nv = 0;
+        std::optional<basalt::program::grammar::PackVocab> pv{};
+        TestRuntime rt(opts, model_file, err_s, nv, pv);
+        const auto ck = [](int n, Ck::Source source) {
+            Ck c = make_cp(source, std::vector<int32_t>((size_t) n, 1));
+            c.state_a.resize(100);
+            return c;
+        };
+        rt.checks = {ck(100, Ck::kTurnEnd), ck(256, Ck::kRoot), ck(1000, Ck::kTurnEnd), ck(1500, Ck::kTurnEnd)};
+        for (Ck& c : rt.checks) c.used = ++rt.check_clock;
+        if (marked) mark_turn_anchor(rt.checks, 1000);
+        for (int t = 0; t < saves; ++t) rt.keep_check(ck(2000 + 500 * t, Ck::kTurnEnd));
+        std::vector<size_t> out;
+        for (const Ck& c : rt.checks) out.push_back(c.ids.size());
+        return out;
+    };
+    using L = std::vector<size_t>;
+    CHECK(kept(6, true, 5) == L({256, 1000, 2500, 3000, 3500, 4000}));
+    CHECK(kept(6, false, 5) == L({100, 256, 2500, 3000, 3500, 4000}));
+    CHECK(kept(3, true, 1) == L({256, 1500, 2000}));   // five entries at 3: the anchor leaves too, the outcome still differs
+    CHECK(kept(3, false, 1) == L({100, 256, 2000}));
+    CHECK(kept(2, true, 1) == kept(2, false, 1));      // below 3 eviction_victim takes no anchor
+}
+
 int main() {
     test_slot_meets_turn();
     test_slot_meets_stride();
@@ -396,6 +470,8 @@ int main() {
     test_trim_waits_for_read();
     test_slot_meets_media_prefix();
     test_slot_meets_adapter();
+    test_tool_results_keep_turn_anchor();
+    test_turn_anchor_takes_the_shortest_pin();
     if (g_fail) return 1;
     std::printf("slot_meets_test: ok\n");
     return 0;

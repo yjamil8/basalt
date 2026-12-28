@@ -57,6 +57,11 @@ If that would discard a turn as soon as it is saved, the pool drops the oldest l
 instead, if one is available. Returning to that idle conversation may then require a longer read.
 Use fewer slots, or raise `--checkpoint-pool-mib` if the pool limit is binding and host RAM permits.
 
+A conversation's own chain holds up to `--prompt-cache` checkpoints (default 6). From four, it keeps the turn end where
+a run of tool calls began beside the system prompt's, so the next user turn can resume there if the template drops the
+calls' reasoning from the history. A checkpoint shorter than the system prompt's can leave like any other. Pool
+pressure can still evict the kept turn end.
+
 On one card, `--prompt-cache-every N` (off by default) keeps up to four checkpoints inside a long message at multiples of N.
 If a client shortens an earlier tool result or changes a question after a long document, the next read can resume at the last
 checkpoint before the edit. These checkpoints use spare space in the pool, are evicted first and require `--prompt-cache` above zero.
