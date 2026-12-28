@@ -551,7 +551,7 @@ const int32_t* Session::moe_route(Work& w, const MoeWeights& mw, const float* x,
     int32_t* ids = off ? ex.choices(mw.layer, rows) : w.ids;
     if (!w.prompt_rows(rows) && bk::router_select_latent_rows(rows) && k == 10 && LT == 768 && E == 3072 &&
         g_.n_expert == 512 && !(reinterpret_cast<uintptr_t>(x) & 7u) && !(reinterpret_cast<uintptr_t>(mw.lat_down.w) & 3u)) {
-        if (ring && rows <= 4 && m_.slots() == 1 && m_.batch_rows() == 0 && !(reinterpret_cast<uintptr_t>(x) & 15u) &&
+        if (ring && rows <= 4 && !(reinterpret_cast<uintptr_t>(x) & 15u) &&
             !(reinterpret_cast<uintptr_t>(mw.router.w) & 7u))
             bk::router_logits_3072(x, mw.router.w, rows, w.rlog, stream_);
         else
@@ -833,7 +833,7 @@ const int32_t* Session::draw(const model::DecodeRequest& r, int t0, int rows, cu
     }
     sampling_ = sp;
     if (compact) {
-        *compact = m_.slots() == 1 && m_.batch_rows() == 0 && !history_len_ &&
+        *compact = !history_len_ &&
                    bk::try_sample_compact(logits_, rows, g_.n_vocab, sp, pick_, w_.xa,
                                           (size_t) w_.R * g_.n_embd * sizeof(float), st);
     }

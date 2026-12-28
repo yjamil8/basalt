@@ -740,7 +740,7 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, const Sizing& sizin
 }
 
 bool Mistral5Model::pack_paired_downs(int rank, std::string& err) {
-    if (slots_ > 1) return true;   // batch windows can exceed 32 rows; keep paired layout for solo windows
+    if (batch_rows_ > kRows) return true;   // wider batch windows take the packed product, which reads the row layout
     namespace mx = basalt::prefill::mxfp8;
     auto fits = [](const Mx8& m) {
         if (!m.w || m.rows != 3072 || (m.K != 2048 && m.K != 4096 && m.K != 6144 && m.K != 12288)) return false;
