@@ -389,7 +389,7 @@ private:
     bool vis_encode(const std::vector<float>& patches, basalt::vision::Size sz, std::vector<float>& rows, std::string& e);
     basalt::model::Result slot_embeddings(int b, const float* rows, int n_rows, int64_t pos, basalt::model::ImageGrid grid);
     int64_t vis_attached_tokens = 0;
-    int vis_max_tokens = 0;   ///< tensor mode: the merged tokens an image is scaled down to (0: the model's own limit)
+    int vis_max_tokens = 0;   ///< still-image limit: --image-max-tokens or a lower tensor-mode fit (0: the model's own)
     int vis_cache_limit = 0;  ///< outside tensor mode: refit only canvases that exceed the entire main cache
     void* vis_tp_buf = nullptr;   // TP=2 dynamic vision: on-demand arena on tp.dev, freed on vis_detach()
     void* aux_vis_buf = nullptr;  // CUDA0's paired encoder arena, retained only across one ENC command

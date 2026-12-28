@@ -273,7 +273,9 @@ Result Engine::slot_embeddings(int b, const float* rows, int n_rows, int64_t pos
 // Take the limit once so an image keeps its rows across turns, even as the cache lends slots to KV.
 void Engine::size_vision() {
     if (!o.vision_in_engine) return;
-    const auto geo = vision_geometry();
+    // --image-max-tokens comes first: the room is checked against it, and tensor mode can only lower it.
+    vis_max_tokens = o.image_max_tokens;
+    const auto geo = image_geometry(vision_geometry(), vis_max_tokens);
     const auto bytes = [&](int tokens) { return vis_enc.arena_bytes(tokens); };
     if (!tp.active) {
         if (pf_parts.empty()) return;

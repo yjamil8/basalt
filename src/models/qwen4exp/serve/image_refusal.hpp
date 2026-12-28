@@ -45,9 +45,10 @@ inline bool pair_worth_staging(int a, int b, int64_t attached, int64_t auxiliary
     return smaller >= min_tokens || (a > attached && b > a && b >= min_tokens);
 }
 
-/// The canvas limits with an image held to `limit` merged tokens (0: the model's own limit).
+/// The canvas limits with an image held to `limit` merged tokens (0: the model's own limit). A limit under the model's
+/// minimum is raised to it.
 inline basalt::vision::Geometry image_geometry(basalt::vision::Geometry geo, int limit) {
-    if (limit > 0) geo.max_tokens = std::min(geo.max_tokens, limit);
+    if (limit > 0) geo.max_tokens = std::min(geo.max_tokens, std::max(limit, geo.min_tokens));
     return geo;
 }
 

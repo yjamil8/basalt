@@ -88,6 +88,7 @@ bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model:
     case Flag::peer_adapt_swaps: o.peer_adapt_swaps = (int) value.number; break;
     case Flag::gpu_stages: o.gpu_stages = true; break;
     case Flag::kv_disk: o.kv_disk = text; break;
+    case Flag::image_max_tokens: o.image_max_tokens = (int) value.number; break;
     case Flag::shared_expert_arena: o.shared_expert_arena = text; break;
     case Flag::resident_cpu_experts: o.resident_cpu_experts = o.resident_cpu_explicit = true; break;
     case Flag::resident_experts:
@@ -126,6 +127,11 @@ const model::KvFormats& kv_formats() {
 std::optional<int> finish_flags(Options& o) {
     if (const auto code = model::check_kv(kv_formats(), o.kv, "basalt generate")) return code;
     if (o.kv.empty()) o.kv = model::kv_default(kv_formats());
+    // Only the in-engine encoder reads the limit. --gpu-plan gets a model's flags without --vision.
+    if (o.image_max_tokens > 0 && !o.vision_in_engine && !o.gpu_plan) {
+        basalt::log::error("basalt generate", "--image-max-tokens needs --vision (the server's vision dynamic)");
+        return 2;
+    }
     if (o.diag_gpu_check) {
         basalt::log::error("basalt generate", "--diag-gpu-check does not run in Qwen3.8-Flash-Next's serving engine; tools/gpu_identity.py compares its greedy tokens");
         return 2;

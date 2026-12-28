@@ -31,6 +31,14 @@ CASES = [
     ("-", ["--expert-cache", "12x"], 2, "--expert-cache needs an integer within range"),
     ("qwen4exp", ["--prefill", "auto:16384x"], 2, "--prefill needs an integer within range"),
     ("qwen4exp", ["--prefill", "4096"], None, "qwen4exp.prefill_chunk=4096"),
+    ("qwen4exp", [], None, "qwen4exp.image_max_tokens=0"),                           # off unless given
+    ("qwen4exp", ["--image-max-tokens", "0"], None, "qwen4exp.image_max_tokens=0"),
+    ("qwen4exp", ["--vision", "--image-max-tokens", "1024"], None, "qwen4exp.image_max_tokens=1024"),
+    ("qwen4exp", ["--image-max-tokens", "1024", "--gpu-plan"], None, "qwen4exp.image_max_tokens=1024"),
+    ("qwen4exp", ["--image-max-tokens", "1024"], 2, "--image-max-tokens needs --vision"),
+    ("qwen4exp", ["--vision-external", "--image-max-tokens", "1024"], 2, "--image-max-tokens needs --vision"),
+    ("qwen4exp", ["--vision", "--image-max-tokens", "-1"], 2, "--image-max-tokens needs a nonnegative integer within range"),
+    ("gemma4", ["--image-max-tokens", "1024"], 2, "unknown argument: --image-max-tokens"),
     ("-", ["--prompt-cache", "-4"], None, "prompt_cache=0"),                          # raised to the flag's minimum
     ("museglimmer", [], None, "prompt_cache_every=0"),
     ("museglimmer", ["--prompt-cache-every", "4096"], None, "prompt_cache_every=4096"),

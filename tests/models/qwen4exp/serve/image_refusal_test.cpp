@@ -109,5 +109,50 @@ int main() {
         check(image_geometry(model, 1 << 20).max_tokens == model.max_tokens, "a limit does not raise the model's own",
               std::to_string(image_geometry(model, 1 << 20).max_tokens));
     }
+    // --image-max-tokens: a set limit per still image, with the cache refit on top (0: either one is off).
+    {
+        using basalt::models::qwen4exp::serve::cache_image_size;
+        using basalt::models::qwen4exp::serve::image_geometry;
+        using basalt::vision::fit_size;
+        using basalt::vision::Geometry;
+        const Geometry model{16, 2, 64, 16384};
+        const auto tokens = [&](Size s) { return (s.w / 32) * (s.h / 32); };
+        const auto size_is = [&](Size in, int asked, int cache, Size want, const char* what) {
+            const Size got = cache_image_size(in.w, in.h, image_geometry(model, asked), cache);
+            check(got == want, what, std::to_string(got.w) + "x" + std::to_string(got.h));
+        };
+        check(image_geometry(model, 1).max_tokens == 64 && image_geometry(model, 63).max_tokens == 64 &&
+                  image_geometry(model, 64).max_tokens == 64 && image_geometry(model, 65).max_tokens == 65,
+              "a limit under the minimum is the minimum", std::to_string(image_geometry(model, 1).max_tokens));
+        size_is({1920, 1080}, 0, 0, {1920, 1088}, "no limit keeps the processor's canvas");
+        size_is({1920, 1080}, 1024, 0, {1344, 768}, "a large image is scaled down");
+        size_is({1920, 1080}, 1024, 4096, {1344, 768}, "a set limit under the cache limit holds");
+        size_is({1920, 1080}, 4096, 1024, {1344, 768}, "a cache limit under the set limit holds");
+        size_is({640, 480}, 300, 0, {640, 480}, "an image at the limit keeps its canvas");
+        size_is({640, 480}, 299, 0, {608, 448}, "one token over is scaled");
+        size_is({10, 10}, 64, 0, {256, 256}, "a tiny image is still scaled up");
+        size_is({10, 11}, 64, 0, {224, 256}, "rounding up past the limit is taken back");
+        size_is({100, 10000}, 64, 0, {32, 2048}, "a narrow image");
+        size_is({10000, 100}, 64, 0, {2048, 32}, "a flat image");
+        const Size images[] = {{1, 1},       {10, 11},      {640, 480},   {1920, 1080}, {4000, 3000},
+                               {8192, 8192}, {60000, 100},  {100, 60000}, {300000, 20}, {20, 300000}};
+        int over = 0, changed = 0;
+        for (const int asked : {1, 63, 64, 65, 299, 300, 1024, 4096, 16383, 16384, 16385}) {
+            for (const int cache : {0, 64, 1000, 16384}) {
+                const Geometry geo = image_geometry(model, asked);
+                const int bound = cache > 0 ? std::min(geo.max_tokens, cache) : geo.max_tokens;
+                for (const Size& image : images) {
+                    const Size full = fit_size(image.w, image.h, model);
+                    const Size got = cache_image_size(image.w, image.h, geo, cache);
+                    if (tokens(got) < 1 || tokens(got) > bound || got.w % 32 != 0 || got.h % 32 != 0) ++over;
+                    // an image the model's limit did not scale, and that is within both, is not touched
+                    if (tokens(full) <= bound && (int64_t) image.w * image.h <= 16384ll * 1024 && !(got == full))
+                        ++changed;
+                }
+            }
+        }
+        check(over == 0, "every canvas is on the grid and within both limits", std::to_string(over) + " wrong");
+        check(changed == 0, "an image within both limits keeps its canvas", std::to_string(changed) + " changed");
+    }
     return failures == 0 ? 0 : 1;
 }

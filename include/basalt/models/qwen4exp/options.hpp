@@ -136,6 +136,8 @@ struct Options : CommonOptions {
     int64_t short_read = model::flag_default::short_read;
     /// --kv-disk DIR: back streamed INT8 K/V blocks on disk in this directory (empty = off).
     std::string kv_disk;
+    /// --image-max-tokens: the most merged tokens one still image becomes (0: the model's own limit).
+    int image_max_tokens = model::flag_default::image_max_tokens;
 };
 
 /// The verifier's window rows (Options::window_rows once decided).

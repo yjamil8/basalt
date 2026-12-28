@@ -107,6 +107,10 @@ The following limits apply to still images only.
   windows. If the live slots still cannot hold the image, the request fails. On a layer split the encoder returns
   the slots before a window reads, and the picture's rows go across both cards.
 
+`--image-max-tokens N` sets a lower limit for still images, off by default, and works the same on Flash-Next: a larger
+image is scaled down to fit and takes fewer prompt tokens. The checks above then compare against `N`, and a lower limit
+they find still applies. It does not change the memory the start sets aside.
+
 A video takes up to 12,288 merged tokens over all its frames by default (the video processor's own budget), sampled at 2
 frames a second; `--video-max-tokens` sets another budget, up to 262,144. Qwen's long-video setting (`longest_edge`
 469,762,048, about 224k video tokens) is `--video-max-tokens 229376` with a context to hold it.
